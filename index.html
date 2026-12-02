@@ -351,6 +351,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
       <div class="grid3">
         <div class="metric"><div class="m-label">시드</div><div class="m-val" id="d-seed">-</div></div>
         <div class="metric"><div class="m-label">사용한 시드</div><div class="m-val" id="d-used">-</div></div>
+        <div class="metric"><div class="m-label">누적 수익금</div><div class="m-val" id="d-profit" style="font-size:14px">-</div></div>
         <div class="metric"><div class="m-label">1회 투자금</div><div class="m-val" id="d-m">-</div></div>
       </div>
     </div>
@@ -1660,6 +1661,78 @@ async function setLadderShow(n) {
 }
 
 // 주문 가이드 HTML (메인 카드·상세 화면 공용). ctx.detail=true면 상세 화면 스타일.
+// 표시 전용: 저장 데이터와 주문 계산은 변경하지 않는다.
+function profitNumber(v) {
+  return (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v)) ? Number(v) : null;
+}
+function realizedProfit(p) {
+  const warnings = new Set();
+  let completed = profitNumber(p.acc_profit);
+  if (completed === null) {
+    completed = 0;
+    (p.cycles || []).forEach(c => {
+      const n = profitNumber(c.profit);
+      if (n === null) warnings.add('완료 사이클 손익 확인 필요');
+      else completed += n;
+    });
+    if (p.acc_profit != null) warnings.add('저장된 누적 수익금 확인 필요');
+  }
+  const list = (p.trades || []).map((t, i) => ({t, i, day: (t.usDate || t.date) ? tradeUsDate(t) : ''}));
+  const days = new Map();
+  list.forEach(({t, day}) => {
+    if (!day) warnings.add('거래일 누락');
+    if (!days.has(day)) days.set(day, new Set());
+    days.get(day).add(t.type);
+  });
+  days.forEach(types => { if (types.has('매수') && types.has('매도')) warnings.add('같은 거래일 매수·매도: 순서 수동 확인'); });
+  // 같은 날은 기존 배열 순서를 유지하고 경고한다. 원본 배열은 변경하지 않는다.
+  list.sort((a,b) => a.day.localeCompare(b.day) || a.i-b.i);
+  let qty = 0, avg = 0, current = 0, reliable = true;
+  list.forEach(({t}) => {
+    const q = profitNumber(t.qty), price = profitNumber(t.price);
+    if (!(q > 0) || !Number.isInteger(q) || !(price > 0) || !['매수','매도'].includes(t.type)) {
+      warnings.add('거래 가격·수량·유형 오류'); reliable = false; return;
+    }
+    if (t.type === '매수') {
+      avg = (avg * qty + price * q) / (qty + q); qty += q;
+    } else {
+      if (q > qty || !(avg > 0)) {
+        warnings.add('매도수량 초과 또는 매수 원가 기록 누락'); reliable = false; return;
+      }
+      const amount = t.amount == null ? price * q : profitNumber(t.amount);
+      if (!(amount > 0)) { warnings.add('매도금액 오류'); reliable = false; }
+      else if (reliable) current += amount - avg * q;
+      qty -= q; if (!qty) avg = 0;
+    }
+  });
+  if (list.length && (profitNumber(p.hold_qty) !== qty || (qty > 0 && Math.abs(Number(p.avg_price) - avg) > 0.000001))) warnings.add('거래 기록과 현재 보유·평단 불일치');
+  const value = completed + current;
+  if (!Number.isFinite(value)) return {value: 0, warnings: ['수익금 계산 범위 오류']};
+  return {value, warnings: [...warnings]};
+}
+function usdProfit(value) {
+  return (value < -0.0000001 ? '−' : '') + '$' + Math.abs(value).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+}
+function profitText(result) {
+  return (result.warnings.length ? '⚠ 확인 필요 · 확인분 ' : '') + usdProfit(result.value);
+}
+function profitHtml(p) {
+  const r = realizedProfit(p);
+  return `<span style="color:${r.value >= 0 ? 'var(--green)' : 'var(--red)'}">${profitText(r)}</span>`
+    + (r.warnings.length ? `<div style="font-size:11px;color:var(--yellow,#f5c842);margin-top:4px" role="alert">${r.warnings.join(' / ')} · 거래 내역을 확인·수정해주세요.</div>` : '');
+}
+function totalRealizedProfit() {
+  return state.portfolios.reduce((r,p) => { const v=realizedProfit(p); r.value+=v.value; r.warnings.push(...v.warnings); return r; }, {value:0,warnings:[]});
+}
+function sellReturnHtml(p, sl) {
+  if (!(sl.qty > 0)) return '';
+  const avg=profitNumber(p.avg_price), price=profitNumber(sl.price);
+  if (!(avg > 0) || !(price > 0)) return ' <span style="color:var(--text4)">(-)</span>';
+  const pct=(price/avg-1)*100;
+  if (!Number.isFinite(pct)) return ' (-)';
+  return ` <span style="color:${pct >= 0 ? 'var(--green)' : 'var(--red)'}">(${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%)</span>`;
+}
+
 function renderPlanHtml(p, plan, ctx) {
   ctx = ctx || {};
   const detail = !!ctx.detail;
@@ -1716,7 +1789,7 @@ function renderPlanHtml(p, plan, ctx) {
   sells.forEach(sl => {
     if (!(sl.qty > 0)) { h += row(sl.type, sl.label, '매도 없음'); return; }
     const pr = sl.price == null ? '시장가(MOC)' : '$' + sl.price.toFixed(2);
-    h += row(sl.type, sl.label, `${pr} × ${sl.qty}주`);
+    h += row(sl.type, sl.label, `${pr} × ${sl.qty}주${sellReturnHtml(p, sl)}`);
   });
   return h;
 }
@@ -1751,7 +1824,7 @@ function renderSummary() {
   const totalSeed = state.totalSeed || 0;
   const allocatedSeed = ps.reduce((s,p) => s + p.seed, 0);
   const remaining = totalSeed - allocatedSeed;
-  const totalProfit = state.portfolios.reduce((s,p) => s + p.acc_profit, 0);
+  const totalProfit = totalRealizedProfit();
   const avgProg = ps.length ? ps.reduce((s,p) => s + calcProg(p), 0) / ps.length : 0;
   const initTotal = state.initial_totalSeed || 0;
   const yPct = initTotal > 0 ? ((totalSeed - initTotal) / initTotal * 100) : 0;
@@ -1763,7 +1836,7 @@ function renderSummary() {
   document.getElementById('s-count').textContent = ps.length + '개';
   document.getElementById('s-prog').style.width = avgProg.toFixed(1) + '%';
   document.getElementById('s-pct').textContent = avgProg.toFixed(1) + '%';
-  document.getElementById('s-profit').textContent = '$' + totalProfit.toLocaleString();
+  document.getElementById('s-profit').textContent = profitText(totalProfit);
   document.getElementById('s-yield').textContent = yPct.toFixed(2) + '%';
   const remainEl = document.getElementById('s-remain');
   const remainRow = document.getElementById('s-remain-row');
@@ -1802,10 +1875,9 @@ function renderMainCards() {
     const evalAmt = curP ? `$${(curP * p.hold_qty).toFixed(0)}` : '-';
     const invested = p.avg_price * p.hold_qty;
     const initSeedP = p.initial_seed || p.seed;
-    const portYield = initSeedP > 0 ? (p.acc_profit / initSeedP * 100) : 0;
-    const portYieldTag = p.acc_profit !== 0
-      ? `<div style="font-size:11px;color:${portYield>=0?'#4ade80':'#f87171'};margin-top:2px;font-weight:600">${portYield>=0?'▲':'▼'}${Math.abs(portYield).toFixed(2)}% ($${p.acc_profit.toFixed(0)})</div>`
-      : '<div style="font-size:11px;color:var(--text4);margin-top:2px">수익 0</div>';
+    const realized = realizedProfit(p);
+    const portYield = initSeedP > 0 ? realized.value / initSeedP * 100 : null;
+    const portYieldTag = `<div style="font-size:11px;margin-top:2px;font-weight:600">누적 수익금 ${profitHtml(p)}${!realized.warnings.length && portYield !== null ? `<div>최초 시드 대비 ${portYield>=0?'+':'−'}${Math.abs(portYield).toFixed(2)}%</div>` : ''}</div>`;
     const initialSeedTag = `<div style="font-size:11px;color:var(--text4);margin-top:1px">최초 $${initSeedP.toLocaleString()}</div>`;
     return `
     <div class="port-card">
@@ -1867,6 +1939,7 @@ function openDetail(id) {
   const seedChanged = initSeed !== p.seed;
   document.getElementById('d-seed').innerHTML = `$${p.seed.toLocaleString()}${seedChanged ? `<br><span style="font-size:11px;color:var(--text4);font-weight:400">최초 $${initSeed.toLocaleString()}</span>` : ''}`;
   document.getElementById('d-used').textContent = '$' + used;
+  document.getElementById('d-profit').innerHTML = profitHtml(p);
   document.getElementById('d-m').textContent = '$' + mVal.toFixed(2);
   document.getElementById('d-avg').innerHTML = '$' + p.avg_price.toFixed(2)
     + (dPnl !== null ? ` <span style="font-size:12px;font-weight:700;color:${dPnl>=0?'#4ade80':'#f87171'}">(${dPnl>=0?'▲':'▼'}${Math.abs(dPnl).toFixed(1)}%)</span>` : '');
@@ -2342,10 +2415,10 @@ function renderHistory() {
   const all = state.trades.filter(t => histFilter === 'all' || (histFilter==='buy'?t.type==='매수':t.type==='매도'));
   const buyAmt = state.trades.filter(t=>t.type==='매수').reduce((s,t)=>s+t.amount,0);
   const sellAmt = state.trades.filter(t=>t.type==='매도').reduce((s,t)=>s+t.amount,0);
-  const totalProfit = state.portfolios.reduce((s,p)=>s+p.acc_profit,0);
+  const totalProfit = totalRealizedProfit();
   document.getElementById('h-buy').textContent = '$' + buyAmt.toFixed(0);
   document.getElementById('h-sell').textContent = '$' + sellAmt.toFixed(0);
-  document.getElementById('h-profit').textContent = '$' + totalProfit.toFixed(0);
+  document.getElementById('h-profit').textContent = profitText(totalProfit);
   const sorted = all.slice().reverse();
   const el = document.getElementById('hist-list');
   if (!sorted.length) { el.innerHTML = '<div class="empty-state"><div class="empty-icon">📈</div>거래 내역이 없어요</div>'; return; }
@@ -2417,7 +2490,7 @@ function renderCycle() {
       <div class="grid3">
         <div class="metric"><div class="m-label">T값</div><div class="m-val">${fmtT(p.t_value)}/${p.D}</div></div>
         <div class="metric"><div class="m-label">진행률</div><div class="m-val">${calcProg(p).toFixed(1)}%</div></div>
-        <div class="metric"><div class="m-label">누적수익</div><div class="m-val" style="color:${p.acc_profit>=0?'var(--green)':'var(--red)'}">$${p.acc_profit}</div></div>
+        <div class="metric"><div class="m-label">누적수익</div><div class="m-val" style="font-size:14px">${profitHtml(p)}</div></div>
       </div>
     </div>`;
   }).join('');
