@@ -445,6 +445,13 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
         <label class="form-label">무매 선택</label>
         <select class="select-input" id="target-port" onchange="onTargetPortChange()"></select>
       </div>
+      <div style="margin-bottom:12px" id="fee-input-section">
+        <label class="form-label">수수료율 (%) — 기본값은 설정의 수수료율</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="form-input" id="fee-rate-input" type="number" step="0.001" min="0" style="flex:1" oninput="this.dataset.touched='1';updateFeePreview()" />
+          <span id="fee-preview" style="font-size:13px;color:var(--text2);white-space:nowrap">-</span>
+        </div>
+      </div>
       <div style="margin-bottom:12px" id="t-inc-section">
         <label class="form-label">T값 증가</label>
         <div class="seg-ctrl" id="seg-t-inc">
@@ -569,6 +576,14 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
         <input class="form-input" id="first-buy-k-input" type="number" step="0.01" placeholder="1.12" style="flex:1" />
         <button class="icon-btn" onclick="saveFirstBuyK()">저장</button>
       </div>
+      <label class="form-label" style="margin-top:14px">수수료율 (체결금액 × %, 미국 거래일 기준)</label>
+      <div id="fee-schedule-list"></div>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <input class="form-input" id="fee-from-input" type="date" style="flex:1.3" />
+        <input class="form-input" id="fee-rate-new-input" type="number" step="0.001" min="0" placeholder="0.04" style="flex:1" />
+        <button class="icon-btn" onclick="addFeeRate()">추가</button>
+      </div>
+      <div style="font-size:11px;color:var(--text4);margin-top:6px">수수료율이 바뀌면 바뀌는 날짜로 한 줄 추가하세요. 체결마다 그날 수수료율로 계산해 저장하고, 이미 입력된 거래는 바뀌지 않아요. 매수 비용 = 금액+수수료, 매도 대금 = 금액−수수료로 잔금·수익에 반영 (평단은 수수료 제외).</div>
     </div>
     <div class="gist-section">
       <div class="gist-title">Gist 연동</div>
@@ -761,7 +776,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
     </div>
     <div class="grid2" style="margin-bottom:14px">
       <div><label class="form-label">가격 (USD)</label><input class="form-input" id="manual-price" type="number" placeholder="0.00" step="0.01" /></div>
-      <div><label class="form-label">수수료 (USD)</label><input class="form-input" id="manual-fee" type="number" placeholder="0.00" step="0.01" /></div>
+      <div><label class="form-label">수수료 (USD)</label><input class="form-input" id="manual-fee" type="number" placeholder="비우면 수수료율로 자동" step="0.01" /></div>
     </div>
     <div class="btn-row">
       <button class="btn-secondary" onclick="closeManualOverlay()">취소</button>
@@ -814,7 +829,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
     </div>
     <div class="grid2" style="margin-bottom:14px">
       <div><label class="form-label">가격 (USD)</label><input class="form-input" id="edit-trade-price" type="number" step="0.01" /></div>
-      <div><label class="form-label">수수료 (USD)</label><input class="form-input" id="edit-trade-fee" type="number" step="0.01" /></div>
+      <div><label class="form-label">수수료 (USD)</label><input class="form-input" id="edit-trade-fee" type="number" step="0.01" placeholder="비우면 수수료율로 자동" /></div>
     </div>
     <div class="btn-row">
       <button class="btn-secondary" onclick="closeTradeEditOverlay()">취소</button>
@@ -982,7 +997,10 @@ function parseMeritzItem(item) {
   const time = postTimeMs
     ? new Date(postTimeMs).toLocaleTimeString('ko-KR', { hour12: false }) + '.' + String(postTimeMs % 1000).padStart(3, '0')
     : '';
-  return { id, symbol, type, price, qty, amount, date, time, source: 'meritz' };
+  // 알림에 수수료가 오면(규칙에 '수수료' 필드) 그 값을 쓰고, 없으면 입력 시 수수료율로 계산한다.
+  const feeRaw = String(item['수수료'] || '').replace(/USD\s*/i, '').replace(/,/g, '').trim();
+  const fee = feeRaw !== '' && Number.isFinite(parseFloat(feeRaw)) ? parseFloat(feeRaw) : undefined;
+  return { id, symbol, type, price, qty, amount, fee, date, time, source: 'meritz' };
 }
 
 async function pollMeritz() {
@@ -1249,7 +1267,7 @@ function setSyncStatus(s) {
 function calcRemaining(p) {
   let cash = p.seed;
   (p.trades || []).forEach(t => {
-    cash += t.type === '매수' ? -(t.amount || 0) : (t.amount || 0);
+    cash += tradeCash(t);
   });
   return cash;
 }
@@ -1604,7 +1622,92 @@ function getSettings() {
   const s = state.settings;
   if (!(s.ladderShow >= LADDER_MIN && s.ladderShow <= LADDER_MAX)) s.ladderShow = LADDER_MIN;
   if (!(s.firstBuyK > 1)) s.firstBuyK = 1.12;
+  // 수수료율 표: [{from:'YYYY-MM-DD'(미국 거래일), rate:% }]. 비워두면(빈 배열) 수수료 0. 처음 한 번만 기본값을 넣는다.
+  if (!Array.isArray(s.feeSchedule)) s.feeSchedule = DEFAULT_FEE_SCHEDULE.map(r => ({ ...r }));
   return s;
+}
+
+// ══════════════════════════════════════════════
+//  수수료 — 금액(amount)은 단가×수량, 수수료(fee)는 따로 저장.
+//  매수 비용 = 금액 + 수수료, 매도 대금 = 금액 − 수수료. 평단은 수수료 제외.
+// ══════════════════════════════════════════════
+const DEFAULT_FEE_SCHEDULE = [{ from: '2027-01-01', rate: 0.04 }];
+function feeSchedule() {
+  return (getSettings().feeSchedule || [])
+    .filter(r => r && /^\d{4}-\d{2}-\d{2}$/.test(r.from) && Number.isFinite(r.rate) && r.rate >= 0)
+    .slice().sort((a, b) => a.from.localeCompare(b.from));
+}
+// 체결일(미국 거래일)에 적용되는 수수료율(%). 첫 시작일 이전은 0.
+function feeRateFor(usDate) {
+  let rate = 0;
+  feeSchedule().forEach(r => { if (usDate && r.from <= usDate) rate = r.rate; });
+  return rate;
+}
+function calcFeeAmount(gross, ratePct) { return gross > 0 && ratePct > 0 ? centRound(gross * ratePct / 100) : 0; }
+function tradeGross(t) { const a = Number(t.amount); return a > 0 ? a : centRound((Number(t.price) || 0) * (Number(t.qty) || 0)); }
+function tradeFee(t) { const f = Number(t.fee); return f > 0 ? f : 0; }
+// 잔금 변화: 매수 −(금액+수수료), 매도 +(금액−수수료)
+function tradeCash(t) { return t.type === '매수' ? -(tradeGross(t) + tradeFee(t)) : tradeGross(t) - tradeFee(t); }
+function hasExplicitFee(v) { return v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0; }
+function feeLabel(t) { return tradeFee(t) > 0 ? `수수료 $${tradeFee(t).toFixed(2)}` : ''; }
+
+// 확인 화면(파서·붙여넣기·대기목록) 수수료율 칸
+function prepareFeeInput(t) {
+  const el = document.getElementById('fee-rate-input');
+  if (!el || !t) return;
+  el.dataset.touched = '';
+  el.value = String(feeRateFor(tradeUsDate(t)));
+  updateFeePreview();
+}
+// 우선순위: 사용자가 이번 건 수수료율을 고쳤으면 그 값 > 알림에 온 수수료 > 칸의 수수료율(기본값)
+function confirmFeeValue(t) {
+  const el = document.getElementById('fee-rate-input');
+  const gross = tradeGross(t);
+  const r = el ? parseFloat(el.value) : NaN;
+  if (el && el.dataset.touched) return calcFeeAmount(gross, r >= 0 ? r : 0);
+  if (hasExplicitFee(t.fee)) return centRound(Number(t.fee));
+  return calcFeeAmount(gross, r >= 0 ? r : feeRateFor(tradeUsDate(t)));
+}
+function updateFeePreview() {
+  const out = document.getElementById('fee-preview');
+  if (!out || !parsedTrade) return;
+  const el = document.getElementById('fee-rate-input');
+  const fromAlert = hasExplicitFee(parsedTrade.fee) && !(el && el.dataset.touched);
+  out.textContent = `수수료 $${confirmFeeValue(parsedTrade).toFixed(2)}${fromAlert ? ' (알림값)' : ''}`;
+}
+
+// 설정: 날짜별 수수료율 표
+function renderFeeSchedule() {
+  const el = document.getElementById('fee-schedule-list');
+  if (!el) return;
+  const list = feeSchedule();
+  const today = nyDateStr(Date.now());
+  const cur = feeRateFor(today);
+  el.innerHTML = (list.length ? list.map(r => `<div style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;font-size:13px;color:var(--text2)">
+      <span>${r.from}부터 <strong style="color:var(--text1)">${r.rate}%</strong></span>
+      <button class="trade-act-btn trade-del-btn2" onclick="deleteFeeRate('${r.from}')">×</button></div>`).join('')
+    : '<div style="font-size:13px;color:var(--text3);padding:6px 0">등록된 수수료율 없음 — 수수료 0</div>')
+    + `<div style="font-size:11px;color:var(--text4);margin-top:2px">오늘(미국 ${today}) 적용: ${cur}%</div>`;
+}
+async function addFeeRate() {
+  const from = document.getElementById('fee-from-input').value;
+  const rate = parseFloat(document.getElementById('fee-rate-new-input').value);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) { showToast('시작일을 입력해주세요'); return; }
+  if (!(rate >= 0 && rate <= 1)) { showToast('수수료율은 0 ~ 1(%) 사이로 입력해주세요'); return; }
+  const s = getSettings();
+  s.feeSchedule = s.feeSchedule.filter(r => r.from !== from).concat([{ from, rate: Math.round(rate * 10000) / 10000 }])
+    .sort((a, b) => a.from.localeCompare(b.from));
+  saveLocal(); renderFeeSchedule();
+  await saveToGist();
+  showToast(`✓ ${from}부터 수수료율 ${rate}% 저장 (이미 입력된 거래는 그대로)`);
+}
+async function deleteFeeRate(from) {
+  if (!confirm(`${from}부터 적용하는 수수료율을 삭제할까요?\n이미 입력된 거래의 수수료는 바뀌지 않아요.`)) return;
+  const s = getSettings();
+  s.feeSchedule = s.feeSchedule.filter(r => r.from !== from);
+  saveLocal(); renderFeeSchedule();
+  await saveToGist();
+  showToast('✓ 수수료율 삭제');
 }
 // 사다리: 센트내림(예산/(N+i)), 같은 가격은 수량 합침, 본주문 매수가 이상은 버림. 항상 최대 10단을 계산하고
 // 화면은 설정한 단수만큼 보여준다(검증·체결 대조는 10단 전체 사용).
@@ -1873,22 +1976,24 @@ function realizedProfit(p) {
   days.forEach(types => { if (types.has('매수') && types.has('매도')) warnings.add('같은 거래일 매수·매도: 순서 수동 확인'); });
   // 같은 날은 기존 배열 순서를 유지하고 경고한다. 원본 배열은 변경하지 않는다.
   list.sort((a,b) => a.day.localeCompare(b.day) || a.i-b.i);
-  let qty = 0, avg = 0, current = 0, reliable = true;
+  // feePool: 아직 안 판 주식에 붙은 매수 수수료. 팔 때 판 비율만큼 비용으로 실현한다(평단은 수수료 제외).
+  let qty = 0, avg = 0, current = 0, reliable = true, feePool = 0;
   list.forEach(({t}) => {
     const q = profitNumber(t.qty), price = profitNumber(t.price);
     if (!(q > 0) || !Number.isInteger(q) || !(price > 0) || !['매수','매도'].includes(t.type)) {
       warnings.add('거래 가격·수량·유형 오류'); reliable = false; return;
     }
     if (t.type === '매수') {
-      avg = (avg * qty + price * q) / (qty + q); qty += q;
+      avg = (avg * qty + price * q) / (qty + q); qty += q; feePool += tradeFee(t);
     } else {
       if (q > qty || !(avg > 0)) {
         warnings.add('매도수량 초과 또는 매수 원가 기록 누락'); reliable = false; return;
       }
       const amount = t.amount == null ? price * q : profitNumber(t.amount);
       if (!(amount > 0)) { warnings.add('매도금액 오류'); reliable = false; }
-      else if (reliable) current += amount - avg * q;
-      qty -= q; if (!qty) avg = 0;
+      const buyFeePart = feePool * q / qty; feePool -= buyFeePart;
+      if (amount > 0 && reliable) current += amount - tradeFee(t) - buyFeePart - avg * q;
+      qty -= q; if (!qty) { avg = 0; feePool = 0; }
     }
   });
   if (list.length && (profitNumber(p.hold_qty) !== qty || (qty > 0 && Math.abs(Number(p.avg_price) - avg) > 0.000001))) warnings.add('거래 기록과 현재 보유·평단 불일치');
@@ -2143,7 +2248,7 @@ function openDetail(id) {
   if (chd) chd.value = lastCompletedSession();
   const trades = (p.trades || []).slice().reverse();
   document.getElementById('d-trades').innerHTML = trades.length
-    ? trades.map((t, i) => { const ri = (p.trades||[]).length-1-i; const tCell = reverseHistoryText(p, t) || (t.type==='매수' ? (t.tInc||'+0.5') : (t.sellType ? (t.sellType.startsWith('쿼터매도')?'×0.75':'완전매도') : '-')); return `<tr><td>${t.date}${t.time ? '<br><span style="font-size:10px;color:var(--text3)">' + t.time + '</span>' : ''}</td><td class="${t.type==='매수'?'td-buy':'td-sell'}">${t.type}</td><td>$${t.price.toFixed(2)}</td><td>${t.qty}주</td><td>${tCell}</td><td style="white-space:nowrap"><button class="trade-act-btn trade-edit-btn" onclick="openTradeEdit('${id}',${ri})">수정</button> <button class="trade-act-btn trade-del-btn2" onclick="deleteTrade('${id}',${ri})">×</button></td></tr>`; }).join('')
+    ? trades.map((t, i) => { const ri = (p.trades||[]).length-1-i; const tCell = reverseHistoryText(p, t) || (t.type==='매수' ? (t.tInc||'+0.5') : (t.sellType ? (t.sellType.startsWith('쿼터매도')?'×0.75':'완전매도') : '-')); return `<tr><td>${t.date}${t.time ? '<br><span style="font-size:10px;color:var(--text3)">' + t.time + '</span>' : ''}</td><td class="${t.type==='매수'?'td-buy':'td-sell'}">${t.type}</td><td>$${t.price.toFixed(2)}${tradeFee(t) > 0 ? `<br><span style="font-size:10px;color:var(--text3)">${feeLabel(t)}</span>` : ''}</td><td>${t.qty}주</td><td>${tCell}</td><td style="white-space:nowrap"><button class="trade-act-btn trade-edit-btn" onclick="openTradeEdit('${id}',${ri})">수정</button> <button class="trade-act-btn trade-del-btn2" onclick="deleteTrade('${id}',${ri})">×</button></td></tr>`; }).join('')
     : '<tr><td colspan="5" style="color:var(--text3);padding:16px 0">거래 내역이 없어요</td></tr>';
   renderCloseHistory(p);
   showScreen('detail');
@@ -2291,6 +2396,7 @@ function parseKakao(text) {
   }
   document.getElementById('target-port').innerHTML = matched.map(p => `<option value="${p.id}">${p.name} (${p.symbol})</option>`).join('');
   document.getElementById('confirm-section').style.display = 'block';
+  prepareFeeInput(parsedTrade);
   document.getElementById('success-box').style.display = 'none';
   reverseChoices.input = '';
   syncTradeForm('input');
@@ -2362,9 +2468,12 @@ function applyTradeToPortfolio(p, t) {
   if (!p.trades) p.trades = [];
   const usDate = tradeUsDate(t);
   // 증권사 체결 ID는 중복 판별에 쓰고, 수동 입력에도 거래별 식별자를 보관한다.
+  // 금액은 항상 단가×수량(알림 체결금액 우선). 수수료는 알림·입력값이 있으면 그 값, 없으면 체결일 수수료율로 계산.
+  const gross = tradeGross(t);
+  const fee = hasExplicitFee(t.fee) ? centRound(Number(t.fee)) : calcFeeAmount(gross, feeRateFor(usDate));
   const trade = { id:t.id || 'manual-' + crypto.randomUUID(), date:t.date, time:t.time, usDate, type:t.type,
-    price:t.price, qty:t.qty, amount:t.amount,
-    fee:t.fee, tInc:t.tInc, sellType:t.sellType, tradeRole:t.tradeRole, modeAtTrade:t.modeAtTrade,
+    price:t.price, qty:t.qty, amount:gross,
+    fee, tInc:t.tInc, sellType:t.sellType, tradeRole:t.tradeRole, modeAtTrade:t.modeAtTrade,
     dayStartT:t.dayStartT, reverseOrderKind:t.reverseOrderKind };
   const late = p.tday && usDate < p.tday.key; // 이미 지난 거래일의 체결이 늦게 들어온 경우
   p.trades.push(trade);
@@ -2433,7 +2542,7 @@ async function confirmInput() {
   const t = parsedTrade;
   const fields = tradeFields(p, tradeUsDate(t), t.type, 'input', segs.tInc, segs.sellType);
   if (!fields) return;
-  applyTradeToPortfolio(p, { ...t, ...fields });
+  applyTradeToPortfolio(p, { ...t, ...fields, fee: confirmFeeValue(t) });
   document.getElementById('kakao-text').value = '';
   document.getElementById('parse-result').style.display = 'none';
   document.getElementById('confirm-section').style.display = 'none';
@@ -2482,20 +2591,22 @@ function onManualPortChange() {
 // ══════════════════════════════════════════════
 function calcCycleProfit(p) {
   const trades = p.trades || [];
-  const buyTotal  = trades.filter(t => t.type === '매수').reduce((s, t) => s + (t.amount || t.price * t.qty), 0);
-  const sellTotal = trades.filter(t => t.type === '매도').reduce((s, t) => s + (t.amount || t.price * t.qty), 0);
-  return { profit: parseFloat((sellTotal - buyTotal).toFixed(2)), buyTotal, sellTotal };
+  // 총 비용 기준: 매수 = 금액+수수료, 매도 = 금액−수수료
+  const buyTotal  = trades.filter(t => t.type === '매수').reduce((s, t) => s + tradeGross(t) + tradeFee(t), 0);
+  const sellTotal = trades.filter(t => t.type === '매도').reduce((s, t) => s + tradeGross(t) - tradeFee(t), 0);
+  const feeTotal  = trades.reduce((s, t) => s + tradeFee(t), 0);
+  return { profit: parseFloat((sellTotal - buyTotal).toFixed(2)), buyTotal, sellTotal, feeTotal };
 }
 
 function checkCycleEnd(id) {
   endingId = id;
   const p = state.portfolios.find(x => x.id === id);
-  const { profit, buyTotal, sellTotal } = calcCycleProfit(p);
+  const { profit, buyTotal, sellTotal, feeTotal } = calcCycleProfit(p);
   document.getElementById('end-profit').value = profit !== 0 ? profit : '';
   const sub = document.getElementById('end-sub');
   if (sub) {
     const breakdown = buyTotal || sellTotal
-      ? `매수 $${buyTotal.toFixed(2)} / 매도 $${sellTotal.toFixed(2)} → 수익 <strong>$${profit.toFixed(2)}</strong><br>수익의 50%가 다음 사이클 시드에 자동 추가됩니다`
+      ? `매수 $${buyTotal.toFixed(2)} / 매도 $${sellTotal.toFixed(2)} → 수익 <strong>$${profit.toFixed(2)}</strong>${feeTotal > 0 ? `<br>수수료 합계 $${feeTotal.toFixed(2)} 반영됨` : ''}<br>수익의 50%가 다음 사이클 시드에 자동 추가됩니다`
       : `수익의 50%가 다음 사이클 시드에 자동 추가됩니다`;
     sub.innerHTML = breakdown;
   }
@@ -2588,6 +2699,7 @@ function resolvePendingInput(id) {
   if (!matched.length) { showToast(`운영 중인 ${t.symbol} 포트폴리오가 없어요`, 3000); return; }
   document.getElementById('target-port').innerHTML = matched.map(p=>`<option value="${p.id}">${p.name} (${p.symbol})</option>`).join('');
   document.getElementById('confirm-section').style.display = 'block';
+  prepareFeeInput(parsedTrade);
   reverseChoices.input = '';
   syncTradeForm('input');
 }
@@ -2603,10 +2715,11 @@ function setHistFilter(el, f) {
 }
 
 function historyTradeSuffix(t) {
+  const fee = feeLabel(t) ? ' · ' + feeLabel(t) : '';
   const reverse = globalReverseHistoryText(t);
-  if (reverse) return ' · ' + reverse;
-  if (t.type === '매수' && t.tInc) return ' · T' + t.tInc;
-  return t.type === '매도' && t.sellType ? ' · ' + t.sellType : '';
+  if (reverse) return ' · ' + reverse + fee;
+  if (t.type === '매수' && t.tInc) return ' · T' + t.tInc + fee;
+  return (t.type === '매도' && t.sellType ? ' · ' + t.sellType : '') + fee;
 }
 
 function renderHistory() {
@@ -2791,6 +2904,7 @@ function renderSettings() {
   if (fki && state.finnhubKey) fki.value = state.finnhubKey;
   const fbk = document.getElementById('first-buy-k-input');
   if (fbk && document.activeElement !== fbk) fbk.value = getSettings().firstBuyK;
+  renderFeeSchedule();
 }
 
 // ══════════════════════════════════════════════
@@ -2941,12 +3055,14 @@ async function confirmManualInput() {
   const type = segs.manualType;
   const qty = parseInt(document.getElementById('manual-qty').value) || 0;
   const price = parseFloat(document.getElementById('manual-price').value) || 0;
-  const fee = parseFloat(document.getElementById('manual-fee').value) || 0;
+  // 수수료 칸을 비워두면 체결일 수수료율로 자동 계산(applyTradeToPortfolio)
+  const feeIn = document.getElementById('manual-fee').value.trim();
+  const fee = hasExplicitFee(feeIn) ? parseFloat(feeIn) : undefined;
   if (!qty || !price) { showToast('수량과 가격을 입력해주세요'); return; }
   const dateRaw = document.getElementById('manual-date').value;
   const dp = dateRaw.split('-');
   const date = dp.length === 3 ? `${dp[1]}/${dp[2]}` : dateRaw;
-  const amount = price * qty + fee;
+  const amount = centRound(price * qty); // 금액은 단가×수량, 수수료는 따로
   // 보유가 0이 돼도 사이클 종료 확인은 그 거래일이 끝난 뒤 띄운다(checkPendingCycleEnds)
   if (!dateRaw) { showToast('미국 거래일을 입력하세요'); return; }
   const usDate = dateRaw;
@@ -3008,7 +3124,7 @@ function openTradeEdit(portId, tradeIdx) {
   document.getElementById('edit-trade-date').value = tradeUsDate(t); // 미국 거래일 기준
   document.getElementById('edit-trade-qty').value = t.qty;
   document.getElementById('edit-trade-price').value = t.price;
-  document.getElementById('edit-trade-fee').value = t.fee || 0;
+  document.getElementById('edit-trade-fee').value = tradeFee(t).toFixed(2);
   document.getElementById('trade-edit-overlay').classList.add('open');
   syncTradeForm('edit');
 }
@@ -3031,14 +3147,16 @@ async function saveTradeEdit() {
   const newType = segs.editType;
   const newQty = parseInt(document.getElementById('edit-trade-qty').value) || 0;
   const newPrice = parseFloat(document.getElementById('edit-trade-price').value) || 0;
-  const newFee = parseFloat(document.getElementById('edit-trade-fee').value) || 0;
+  const feeIn = document.getElementById('edit-trade-fee').value.trim();
   const dateRaw = document.getElementById('edit-trade-date').value;
   // 날짜를 바꾼 경우에만 미국 거래일·표시 날짜를 새 값으로 (안 바꿨으면 원래 기록 유지)
   const oldUs = tradeUsDate(oldTrade);
   const dateChanged = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) && dateRaw !== oldUs;
   const newDate = dateChanged ? `${dateRaw.slice(5, 7)}/${dateRaw.slice(8, 10)}` : oldTrade.date;
   const newUsDate = dateChanged ? dateRaw : oldUs;
-  const newAmount = newPrice * newQty + newFee;
+  // 금액은 단가×수량(단가·수량이 그대로면 기존 금액 유지). 수수료 칸이 비어 있으면 체결일 수수료율로 다시 계산.
+  const newAmount = (newPrice === oldTrade.price && newQty === oldTrade.qty) ? tradeGross(oldTrade) : centRound(newPrice * newQty);
+  const newFee = hasExplicitFee(feeIn) ? centRound(parseFloat(feeIn)) : calcFeeAmount(newAmount, feeRateFor(newUsDate));
   const fields = tradeFields(p, newUsDate, newType, 'edit', segs.editTInc, segs.editSellType);
   if (!fields) return;
   const si = state.trades.findIndex(x => x.portfolioId === editingTradePortId && (oldTrade.id ? x.id === oldTrade.id :
