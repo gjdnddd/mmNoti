@@ -889,6 +889,7 @@ window.addEventListener('load', async () => {
   }
   if (state.finnhubKey) fetchPrices();
   renderAll();
+  loadKisSheet();
   setInterval(pollMeritz, 60000);
 });
 
@@ -1300,6 +1301,47 @@ function renderWashEdit() {
     <div style="display:flex;gap:8px;margin-top:4px"><input class="form-input" id="wash-seed-${i}" type="number" placeholder="시드" value="${it.seed ?? ''}" style="flex:1"/><input class="form-input" id="wash-t-${i}" type="number" step="0.01" placeholder="T" value="${it.t ?? ''}" style="flex:1"/></div></div>`).join('')
     + '<button class="icon-btn" style="margin-top:8px" onclick="saveWash()">스냅샷 저장</button>';
 }
+// 한투 장부(구글 시트, 읽기 전용) — 시트가 '링크 공유(뷰어)' 또는 '웹에 게시'일 때만 읽힘. 실패 시 저장값 사용.
+const KIS_SHEET_ID = '1kUb3Ows4Iz8qvTw3WufqcRQbOS5jFtPAOUph4LG8yt4';
+let kisSheetStatus = { ok: null, msg: '' };
+function parseCsv(t) {
+  const rows = []; let r = [], c = '', q = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (q) { if (ch === '"') { if (t[i+1] === '"') { c += '"'; i++; } else q = false; } else c += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { r.push(c); c = ''; }
+    else if (ch === '\n') { r.push(c); rows.push(r); r = []; c = ''; }
+    else if (ch !== '\r') c += ch;
+  }
+  if (c || r.length) { r.push(c); rows.push(r); }
+  return rows;
+}
+async function loadKisSheet() {
+  try {
+    const url = `https://docs.google.com/spreadsheets/d/${KIS_SHEET_ID}/gviz/tq?tqx=out:csv&gid=0`;
+    const res = await fetch(url, { credentials: 'omit' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const text = await res.text();
+    if (text.trim().startsWith('<')) throw new Error('권한 없음(링크 공유 필요)');
+    const rows = parseCsv(text).filter(r => r[0] && r[0].trim() === 'SOXL');
+    if (!rows.length) throw new Error('SOXL 행 없음');
+    const r = rows[rows.length - 1]; // A종목 C모드 D T E평단 F수량 H갱신 K고정원금
+    const num = x => parseFloat(String(x).replace(/,/g, ''));
+    const live = { symbol: 'SOXL', mode: r[2], t: num(r[3]), avg: num(r[4]), qty: num(r[5]), seed: num(r[10]), updated: r[7] };
+    if ([live.t, live.avg, live.qty, live.seed].some(isNaN)) throw new Error('값 형식 오류');
+    const f = state.seed_flow, k = f && f.wash_snapshot && f.wash_snapshot.kis;
+    if (f) {
+      f.cur_kis = live.seed;
+      if (k) { k.now_qty = live.qty; k.now_avg = live.avg; k.now_t = parseFloat(live.t.toFixed(2)); k.now_date = String(live.updated).slice(0, 10); }
+    }
+    kisSheetStatus = { ok: true, msg: `시트 연동 OK · ${live.updated} · ${live.mode}` };
+    try { saveLocal(); } catch (_) {}
+  } catch (e) {
+    kisSheetStatus = { ok: false, msg: `시트 연동 실패, 저장값 사용 (${e.message})` };
+  }
+  renderSeedFlow();
+}
 function renderSeedFlow() {
   const el = document.getElementById('s-flow');
   const f = state.seed_flow;
@@ -1330,7 +1372,7 @@ function renderSeedFlow() {
     <div>→ 추가입금 <b>${fmtUSD(dep)}</b> <span style="color:rgba(255,255,255,0.5)">· 실현·평가 손익 ${fmtUSD(cur - init - dep)}</span></div>
     <div>→ 현재시드 <b>${fmtUSD(cur)}</b>${split}</div>
     <div>→ 매수금 <b>${fmtUSD(bought)}</b> <span style="color:rgba(255,255,255,0.5)">(워시 전 원가 기준) · 필요 시드 ${fmtUSD(need)}</span></div>
-    <div style="margin-top:6px;font-size:11px;color:rgba(255,255,255,0.6)">📌 ${w.date} 워시 전 고정 (${w.note})<br>${wash}${kisLine}</div>`;
+    <div style="margin-top:6px;font-size:11px;color:rgba(255,255,255,0.6)">📌 ${w.date} 워시 전 고정 (${w.note})<br>${wash}${kisLine}<br><span style="color:${kisSheetStatus.ok === false ? '#fbbf24' : 'rgba(255,255,255,0.5)'}">${kisSheetStatus.msg || '시트 연동 확인 중…'}</span></div>`;
 }
 
 function resetSeedPeriod() {
