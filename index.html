@@ -324,6 +324,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
         </div>
       </div>
       <div class="summary-profit">누적 수익: <span id="s-profit">$0</span> &nbsp;|&nbsp; 수익률: <span id="s-yield">0.0%</span></div>
+      <div id="s-flow" style="margin-top:10px;padding-top:10px;border-top:0.5px solid rgba(255,255,255,0.15);font-size:12px;color:rgba(255,255,255,0.75);line-height:1.7"></div>
       <div id="s-remain-row" style="margin-top:6px;font-size:13px;color:rgba(255,255,255,0.7)">잔여: <span id="s-remain">-</span></div>
     </div>
     <div id="main-cards"></div>
@@ -555,6 +556,13 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
         <button class="icon-btn" onclick="saveInitialTotalSeed()">저장</button>
       </div>
       <div style="font-size:12px;color:var(--text4);margin-top:6px" id="initial-seed-display"></div>
+      <label class="form-label" style="margin-top:14px">현재 한투 시드 (USD, 수동 = 현재시드 − 한투)</label>
+      <div style="display:flex;gap:8px">
+        <input class="form-input" id="cur-kis-input" type="number" placeholder="예: 15000" style="flex:1" />
+        <button class="icon-btn" onclick="saveCurKis()">저장</button>
+      </div>
+      <div style="font-size:12px;color:var(--text4);margin-top:10px">워시 전 스냅샷 (고정) — 시드·T는 입력 후 저장</div>
+      <div id="wash-edit"></div>
       <button class="btn-secondary" style="width:100%;margin-top:10px;font-size:13px" onclick="resetSeedPeriod()">수익률 기준 리셋 (입출금·리밸런싱 시)</button>
     </div>
     <div style="padding:0 16px 16px;border-top:0.5px solid var(--border)">
@@ -855,6 +863,7 @@ let state = {
   totalSeed: 0,
   initial_totalSeed: 0,
   seed_history: [],
+  seed_flow: null,
   finnhubKey: '',
   prices: {}
 };
@@ -896,7 +905,27 @@ function loadLocal() {
   if (state.finnhubKey) document.getElementById('finnhub-key-input').value = state.finnhubKey;
 }
 
+function defaultSeedFlow() {
+  return {
+    initial_manual: 86000, initial_kis: 15000,
+    deposits: [], // 최초원금 101,000에 한투 +2,000 입금이 이미 포함됨. 이후 입금만 {date,account,amount}로 추가
+    cur_kis: 15906.75,
+    wash_snapshot: {
+      date: '2026-12-15', note: '12/15 워시 전 · 05 장부 기준 (고정)',
+      items: [
+        { symbol: 'SOXL', qty: 739, avg: 56.37, seed: null, t: null, acct: '05' },
+        { symbol: 'TQQQ', qty: 707, avg: 53.70, seed: null, t: null, acct: '05' }
+      ],
+      kis: { symbol: 'SOXL', qty: 264, avg: 50.9871, t: 19.04, now_qty: 242, now_avg: 50.6759, now_t: 17.35, now_date: '2026-12-17' }
+    }
+  };
+}
 function migrateSeedFields() {
+  if (!state.seed_flow) {
+    state.seed_flow = defaultSeedFlow();
+    state.totalSeed = 109402.75;
+    state.initial_totalSeed = 101000; // 수동 86,000 + 한투 15,000 (기존 99,000은 한투 +2,000 입금 전 값)
+  }
   if (!state.initial_totalSeed) state.initial_totalSeed = state.totalSeed || 0;
   if (!state.seed_history) state.seed_history = [];
   state.portfolios.forEach(p => {
@@ -936,6 +965,8 @@ async function syncGist() {
       if (parsed.totalSeed > 0)            state.totalSeed         = parsed.totalSeed;
       if (parsed.initial_totalSeed > 0)    state.initial_totalSeed = parsed.initial_totalSeed;
       if (parsed.seed_history?.length > 0) state.seed_history      = parsed.seed_history;
+      if (parsed.seed_flow && typeof parsed.seed_flow === 'object') state.seed_flow = parsed.seed_flow;
+      else state.seed_flow = null; // 구버전 Gist → migrateSeedFields가 101,000/109,402.75로 1회 전환
       if (parsed.settings && typeof parsed.settings === 'object') state.settings = { ...(state.settings || {}), ...parsed.settings };
       migrateSeedFields();
       evaluateReverseExits();
@@ -959,7 +990,7 @@ async function saveToGist() {
   if (!token || !gistId) return;
   try {
     const body = JSON.stringify({
-      files: { 'mumae_data.json': { content: JSON.stringify({ portfolios: state.portfolios, pending: state.pending, trades: state.trades, totalSeed: state.totalSeed, initial_totalSeed: state.initial_totalSeed, seed_history: state.seed_history, settings: getSettings() }, null, 2) } }
+      files: { 'mumae_data.json': { content: JSON.stringify({ portfolios: state.portfolios, pending: state.pending, trades: state.trades, totalSeed: state.totalSeed, initial_totalSeed: state.initial_totalSeed, seed_history: state.seed_history, seed_flow: state.seed_flow, settings: getSettings() }, null, 2) } }
     });
     const res = await fetch(`https://api.github.com/gists/${gistId}`, {
       method: 'PATCH',
@@ -1234,6 +1265,60 @@ function saveInitialTotalSeed() {
   renderSummary();
   renderSettings();
   showToast('✓ 최초 시드 저장 완료');
+}
+
+const fmtUSD = n => (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+function saveCurKis() {
+  const v = parseFloat(document.getElementById('cur-kis-input').value);
+  state.seed_flow.cur_kis = isNaN(v) ? null : v;
+  saveLocal(); renderSummary(); showToast('✓ 한투 시드 저장');
+}
+function saveWash() {
+  state.seed_flow.wash_snapshot.items.forEach((it, i) => {
+    const sv = parseFloat(document.getElementById('wash-seed-' + i).value);
+    const tv = parseFloat(document.getElementById('wash-t-' + i).value);
+    it.seed = isNaN(sv) ? null : sv; it.t = isNaN(tv) ? null : tv;
+  });
+  saveLocal(); renderSummary(); showToast('✓ 워시 전 스냅샷 저장');
+}
+function renderWashEdit() {
+  const el = document.getElementById('wash-edit');
+  if (!el || !state.seed_flow) return;
+  const w = state.seed_flow.wash_snapshot;
+  el.innerHTML = w.items.map((it, i) => `<div style="font-size:12px;color:var(--text3);margin-top:8px">${it.symbol} ${it.qty}주 @${it.avg.toFixed(2)} (고정)
+    <div style="display:flex;gap:8px;margin-top:4px"><input class="form-input" id="wash-seed-${i}" type="number" placeholder="시드" value="${it.seed ?? ''}" style="flex:1"/><input class="form-input" id="wash-t-${i}" type="number" step="0.01" placeholder="T" value="${it.t ?? ''}" style="flex:1"/></div></div>`).join('')
+    + '<button class="icon-btn" style="margin-top:8px" onclick="saveWash()">스냅샷 저장</button>';
+}
+function renderSeedFlow() {
+  const el = document.getElementById('s-flow');
+  const f = state.seed_flow;
+  if (!el || !f) return;
+  const init = state.initial_totalSeed || 0;
+  const dep = (f.deposits || []).reduce((s, d) => s + (+d.amount || 0), 0);
+  const cur = state.totalSeed || 0;
+  const ps = state.portfolios.filter(p => !p.ended);
+  const preW = f.wash_snapshot.items;
+  const washSyms = new Set(preW.map(x => x.symbol).concat(f.wash_snapshot.kis ? [f.wash_snapshot.kis.symbol] : []));
+  const bought = preW.reduce((s, x) => s + x.qty * x.avg, 0)
+    + (f.wash_snapshot.kis ? f.wash_snapshot.kis.qty * f.wash_snapshot.kis.avg : 0)
+    + ps.filter(p => !washSyms.has(p.symbol)).reduce((s, p) => s + (p.avg_price * p.hold_qty || 0), 0);
+  const need = ps.reduce((s, p) => s + (p.seed || 0), 0);
+  const kis = f.cur_kis, man = kis != null ? cur - kis : null;
+  const split = kis != null ? ` <span style="color:rgba(255,255,255,0.5)">(수동 ${fmtUSD(man)} · 한투 ${fmtUSD(kis)})</span>` : ` <span style="color:rgba(255,255,255,0.5)">(수동/한투 분리: 설정에서 한투 시드 입력)</span>`;
+  const w = f.wash_snapshot;
+  const k = w.kis;
+  const kisLine = k ? `<br>[한투] ${k.symbol} ${k.qty}주 @${k.avg.toFixed(4)} · T ${k.t} (원가 ${fmtUSD(k.qty * k.avg)})<span style="color:rgba(255,255,255,0.5)"> → 현재 ${k.now_date} ${k.now_qty}주 @${k.now_avg.toFixed(4)} · T ${k.now_t} (참고)</span>` : '';
+  const wash = w.items.map(it => {
+    const p = ps.find(x => x.symbol === it.symbol);
+    const after = p ? ` → 워시 후(참고) ${p.hold_qty}주 @${(+p.avg_price).toFixed(2)}` : '';
+    const st = (it.seed != null || it.t != null) ? ` · 시드 ${it.seed != null ? fmtUSD(it.seed) : '-'} · T ${it.t ?? '-'}` : '';
+    return `${it.symbol} ${it.qty}주 @${it.avg.toFixed(2)} (원가 ${fmtUSD(it.qty * it.avg)})${st}<span style="color:rgba(255,255,255,0.5)">${after}</span>`;
+  }).join('<br>');
+  el.innerHTML = `<div>최초원금 <b>${fmtUSD(init)}</b> <span style="color:rgba(255,255,255,0.5)">(수동 ${fmtUSD(f.initial_manual)} + 한투 ${fmtUSD(f.initial_kis)})</span></div>
+    <div>→ 추가입금 <b>${fmtUSD(dep)}</b> <span style="color:rgba(255,255,255,0.5)">· 실현·평가 손익 ${fmtUSD(cur - init - dep)}</span></div>
+    <div>→ 현재시드 <b>${fmtUSD(cur)}</b>${split}</div>
+    <div>→ 매수금 <b>${fmtUSD(bought)}</b> <span style="color:rgba(255,255,255,0.5)">(워시 전 원가 기준) · 필요 시드 ${fmtUSD(need)}</span></div>
+    <div style="margin-top:6px;font-size:11px;color:rgba(255,255,255,0.6)">📌 ${w.date} 워시 전 고정 (${w.note})<br>${wash}${kisLine}</div>`;
 }
 
 function resetSeedPeriod() {
@@ -2143,6 +2228,7 @@ function renderSummary() {
   } else {
     remainRow.style.display = 'none';
   }
+  renderSeedFlow();
 }
 
 // ══════════════════════════════════════════════
@@ -2905,6 +2991,9 @@ function renderSettings() {
   const fbk = document.getElementById('first-buy-k-input');
   if (fbk && document.activeElement !== fbk) fbk.value = getSettings().firstBuyK;
   renderFeeSchedule();
+  const ck = document.getElementById('cur-kis-input');
+  if (ck && state.seed_flow && document.activeElement !== ck) ck.value = state.seed_flow.cur_kis ?? '';
+  renderWashEdit();
 }
 
 // ══════════════════════════════════════════════
