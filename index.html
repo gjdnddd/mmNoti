@@ -913,12 +913,22 @@ function defaultSeedFlow() {
     wash_snapshot: {
       date: '2026-12-15', note: '12/15 워시 전 · 05 장부 기준 (고정)',
       items: [
-        { symbol: 'SOXL', qty: 739, avg: 56.37, seed: null, t: null, acct: '05' },
-        { symbol: 'TQQQ', qty: 707, avg: 53.70, seed: null, t: null, acct: '05' }
+        { symbol: 'SOXL', qty: 739, avg: 56.37, seed: 43152, t: null, t_ref: { date: '12/13', t: 39.15625, qty: 734, avg: 56.5448 }, acct: '05' },
+        { symbol: 'TQQQ', qty: 707, avg: 53.70, seed: 50344, t: null, t_ref: { date: '12/13', t: 29.75, qty: 678, avg: 54.1166 }, acct: '05' }
       ],
       kis: { symbol: 'SOXL', qty: 264, avg: 50.9871, t: 19.04, now_qty: 242, now_avg: 50.6759, now_t: 17.35, now_date: '2026-12-17' }
     }
   };
+}
+function backfillWash() {
+  const w = state.seed_flow && state.seed_flow.wash_snapshot;
+  if (!w) return;
+  const d = defaultSeedFlow().wash_snapshot;
+  w.items.forEach(it => {
+    const x = d.items.find(y => y.symbol === it.symbol);
+    if (x && it.seed == null) it.seed = x.seed;
+    if (x && !it.t_ref) it.t_ref = x.t_ref;
+  });
 }
 function migrateSeedFields() {
   if (!state.seed_flow) {
@@ -926,6 +936,7 @@ function migrateSeedFields() {
     state.totalSeed = 109402.75;
     state.initial_totalSeed = 101000; // 수동 86,000 + 한투 15,000 (기존 99,000은 한투 +2,000 입금 전 값)
   }
+  backfillWash();
   if (!state.initial_totalSeed) state.initial_totalSeed = state.totalSeed || 0;
   if (!state.seed_history) state.seed_history = [];
   state.portfolios.forEach(p => {
@@ -1311,7 +1322,8 @@ function renderSeedFlow() {
   const wash = w.items.map(it => {
     const p = ps.find(x => x.symbol === it.symbol);
     const after = p ? ` → 워시 후(참고) ${p.hold_qty}주 @${(+p.avg_price).toFixed(2)}` : '';
-    const st = (it.seed != null || it.t != null) ? ` · 시드 ${it.seed != null ? fmtUSD(it.seed) : '-'} · T ${it.t ?? '-'}` : '';
+    const tr = it.t_ref ? ` (T ${it.t_ref.t} · ${it.t_ref.date} 백업 ${it.t_ref.qty}주 @${it.t_ref.avg.toFixed(2)} 기준, 12/15 확정치 아님)` : '';
+    const st = (it.seed != null || it.t != null || it.t_ref) ? ` · 시드 ${it.seed != null ? fmtUSD(it.seed) : '-'} · T ${it.t ?? '-'}${it.t == null ? tr : ''}` : '';
     return `${it.symbol} ${it.qty}주 @${it.avg.toFixed(2)} (원가 ${fmtUSD(it.qty * it.avg)})${st}<span style="color:rgba(255,255,255,0.5)">${after}</span>`;
   }).join('<br>');
   el.innerHTML = `<div>최초원금 <b>${fmtUSD(init)}</b> <span style="color:rgba(255,255,255,0.5)">(수동 ${fmtUSD(f.initial_manual)} + 한투 ${fmtUSD(f.initial_kis)})</span></div>
