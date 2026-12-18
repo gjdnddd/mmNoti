@@ -947,6 +947,8 @@ function migrateSeedFields() {
     if (p.closeHistory === undefined) p.closeHistory = [];
     if (p.orderSnapshots === undefined) p.orderSnapshots = [];
     if (!p.ended) migrateCloseHistory(p);
+    // 이미 일반모드로 복귀했는데 복귀 전에 소진모드로 찍힌 이후 날짜 스냅샷이 남아 있으면 무효 표시
+    if (!p.ended && p.mode === 'normal' && p.reverseExitDate) markStaleSnapshots(p, p.reverseExitDate);
   });
   getSettings();
 }
@@ -1454,7 +1456,7 @@ function tradeDayContext(p, usDate) {
   if (!p || !usDate) return { mode: 'normal' };
   const current = p.tday;
   const dated = (p.trades || []).filter(t => tradeUsDate(t) === usDate);
-  const snap = (p.orderSnapshots || []).filter(s => s.usDate === usDate && s.mode)
+  const snap = liveSnapshots(p).filter(s => s.usDate === usDate && s.mode)
     .reduce((best, next) => !best || next.timestamp >= best.timestamp ? next : best, null);
   const marked = dated.find(t => t.modeAtTrade === 'reverse' || t.modeAtTrade === 'normal');
   if (current?.key === usDate) {
@@ -1988,7 +1990,7 @@ function hasTodaySnapshot(now) {
   const target = currentTargetSession(now);
   const active = state.portfolios.filter(p => !p.ended);
   if (!active.length) return true;
-  return active.every(p => (p.orderSnapshots || []).some(s => s.v === SNAPSHOT_V && s.usDate === target));
+  return active.every(p => liveSnapshots(p).some(s => s.v === SNAPSHOT_V && s.usDate === target));
 }
 
 async function takeOrderSnapshot() {
@@ -2018,7 +2020,7 @@ async function takeOrderSnapshot() {
 function matchTradeToSnapshot(p, item) {
   if (!postTimeFromId(item.id)) return null; // 체결 시각을 모르면 거래일을 특정할 수 없음
   const usDate = tradeUsDate(item);
-  const snaps = (p.orderSnapshots || []).filter(sn => sn.v === SNAPSHOT_V && sn.usDate === usDate);
+  const snaps = liveSnapshots(p).filter(sn => sn.v === SNAPSHOT_V && sn.usDate === usDate);
   if (!snaps.length) return null;
   const s = snaps.reduce((a, b) => (b.timestamp > a.timestamp ? b : a));
   const EPS = 0.02;
@@ -2654,11 +2656,35 @@ function checkPendingCycleEnds(now) {
 // 리버스 → 일반 복귀: 그 거래일 정산이 끝난 뒤 확정 종가로 하루 한 번 판정.
 // 조건: 종가 > 평단×(1−R%) (같으면 유지, 원본 "넘어서면"). 단 T > D−1이면 복귀하면 1회 매수금이
 // 잔금/(D−T)로 잔금보다 커지므로 리버스를 유지한다.
+// 그 거래일 정규장이 끝났는지(뉴욕 16시 이후)
+function nyClosed(ds, now) {
+  const n = nyParts(now || Date.now());
+  return n.date > ds || (n.date === ds && n.hour >= 16);
+}
+// 복귀 판정에 쓸 수 있는 확정 종가: 장 마감 후의 체결가(LOC·MOC 체결가 = 종가)·직접 입력값은 바로,
+// 그 밖(전일종가 조회 등)은 뉴욕 20시 이후. 예전엔 전부 20시(한국 10시)까지 기다려서
+// 06시대에 찍은 다음 날 스냅샷이 소진모드 주문표로 찍히는 문제가 있었다(2026-12-18 SOXL).
+function closeFinal(h, now) {
+  if (sessionDone(h.date, now)) return true;
+  return (h.src === 'fill' || h.src === 'manual') && nyClosed(h.date, now);
+}
+// 모드가 바뀌기 전에 찍힌 이후 거래일 스냅샷은 무효 표시 — 자동입력·당일 모드 판단·스냅샷 알림에서 뺀다.
+function markStaleSnapshots(p, afterDate) {
+  let n = 0;
+  (p.orderSnapshots || []).forEach(s => {
+    if (!s.stale && s.usDate > afterDate && s.mode && s.mode !== (p.mode || 'normal')) {
+      s.stale = true; s.staleReason = `모드 변경(${s.mode}→${p.mode || 'normal'}) 전 스냅샷`; n++;
+    }
+  });
+  return n;
+}
+function liveSnapshots(p) { return (p.orderSnapshots || []).filter(s => !s.stale); }
+
 function evaluateReverseExits(now) {
   let changed = false;
   state.portfolios.filter(p => !p.ended && isReverseMode(p)).forEach(p => {
     const after = p.reverseCheckedDate || p.reverseSince || '';
-    const days = pricedCloses(p).filter(h => h.date > after && sessionDone(h.date, now))
+    const days = pricedCloses(p).filter(h => h.date > after && closeFinal(h, now))
       .sort((a, b) => a.date < b.date ? -1 : 1);
     if (!days.length) return;
     const h = days[days.length - 1]; // 가장 최근에 끝난 거래일로 판정
@@ -2668,6 +2694,11 @@ function evaluateReverseExits(now) {
       p.mode = 'normal';
       p.reverseDayCount = 0;
       p.reverseExitDate = h.date;
+      const stale = markStaleSnapshots(p, h.date);
+      try {
+        showToast(`${p.name} 일반모드 복귀 (종가 $${h.price.toFixed(2)} > $${reverseExitPrice(p).toFixed(2)})`
+          + (stale ? ' — 소진모드로 찍힌 스냅샷은 무효, 다시 찍어주세요' : ''), 6000);
+      } catch (e) {}
     }
   });
   return changed;
