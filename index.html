@@ -311,7 +311,11 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
       <div class="notice-txt" id="snapshot-reminder-txt">⚠️ 주문 스냅샷을 아직 안 찍었어요 — 세팅 확인 후 눌러주세요. 안 찍으면 그날 체결은 자동입력되지 않고 대기 목록에 남습니다.</div>
     </div>
     <div class="summary-card">
-      <div style="font-size:14px;font-weight:600;color:#fff;margin-bottom:12px">전체 진행 상황</div>
+      <div id="summary-title" style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;margin-bottom:12px" onclick="toggleSummary()">
+        <div style="font-size:14px;font-weight:600;color:#fff"><span id="summary-arrow" style="display:inline-block;width:16px">▾</span>전체 진행 상황</div>
+        <button class="icon-btn" style="font-size:12px;padding:4px 10px;background:rgba(255,255,255,0.15);border-color:rgba(255,255,255,0.3);color:#fff" onclick="event.stopPropagation();openVerify()">🔍 검증</button>
+      </div>
+      <div id="summary-body">
       <div class="summary-inner">
         <div class="summary-row3">
           <div><div class="s-label">전체 시드</div><div class="s-val" id="s-seed">-</div></div>
@@ -326,6 +330,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
       <div class="summary-profit">누적 수익: <span id="s-profit">$0</span> &nbsp;|&nbsp; 수익률: <span id="s-yield">0.0%</span></div>
       <div id="s-flow" style="margin-top:10px;padding-top:10px;border-top:0.5px solid rgba(255,255,255,0.15);font-size:12px;color:rgba(255,255,255,0.75);line-height:1.7"></div>
       <div id="s-remain-row" style="margin-top:6px;font-size:13px;color:rgba(255,255,255,0.7)">잔여: <span id="s-remain">-</span></div>
+      </div>
     </div>
     <div id="main-cards"></div>
     <div style="height:20px"></div>
@@ -723,7 +728,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text1); font-fami
   <div class="sheet">
     <div class="sheet-handle"></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
-      <div class="sheet-title" id="verify-port-name" style="margin-bottom:0">주문 검증</div>
+      <div class="sheet-title" id="verify-port-name" style="margin-bottom:0">주문 검증 (전체 포트)</div>
       <button class="icon-btn" onclick="closeVerify()">닫기</button>
     </div>
     <div style="font-size:12px;color:var(--text3);margin-bottom:10px">HTS 엑셀 추출 내용을 붙여넣으세요 (헤더 포함/미포함 모두 가능)</div>
@@ -2244,7 +2249,25 @@ function renderAll() {
 // ══════════════════════════════════════════════
 //  SUMMARY
 // ══════════════════════════════════════════════
+function applySummaryCollapsed() {
+  let c = false;
+  try { c = localStorage.getItem('mmnoti_summary_collapsed') === '1'; } catch (e) {}
+  const body = document.getElementById('summary-body');
+  const arrow = document.getElementById('summary-arrow');
+  if (body) body.style.display = c ? 'none' : '';
+  if (arrow) arrow.textContent = c ? '▸' : '▾';
+  const title = document.getElementById('summary-title');
+  if (title) title.style.marginBottom = c ? '0' : '12px';
+}
+function toggleSummary() {
+  let c = false;
+  try { c = localStorage.getItem('mmnoti_summary_collapsed') === '1'; } catch (e) {}
+  try { localStorage.setItem('mmnoti_summary_collapsed', c ? '0' : '1'); } catch (e) {}
+  applySummaryCollapsed();
+}
+
 function renderSummary() {
+  applySummaryCollapsed();
   const reminderEl = document.getElementById('snapshot-reminder');
   if (reminderEl) {
     const done = hasTodaySnapshot();
@@ -2317,7 +2340,6 @@ function renderMainCards() {
       <div class="pc-head">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
           <span class="badge badge-ver">Ver ${p.version}</span>
-          <button class="icon-btn" style="font-size:12px;padding:4px 10px" onclick="openVerify('${p.id}')">🔍 검증</button>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:flex-start">
           <div>
@@ -3405,14 +3427,10 @@ function autoEndCycle(p) { checkCycleEnd(p.id); }
 
 
 // ══════════════════════════════════════════════
-//  주문 검증 (포트별)
+//  주문 검증 (전체 포트 한 번에)
 // ══════════════════════════════════════════════
-let verifyPortId = null;
-
-function openVerify(portId) {
-  verifyPortId = portId;
-  const p = state.portfolios.find(x => x.id === portId);
-  document.getElementById('verify-port-name').textContent = p ? `${p.name} (${p.symbol}) 주문 검증` : '주문 검증';
+function openVerify() {
+  document.getElementById('verify-port-name').textContent = '주문 검증 (전체 포트)';
   document.getElementById('verify-text').value = '';
   document.getElementById('verify-results').innerHTML = '';
   document.getElementById('verify-overlay').classList.add('open');
@@ -3429,122 +3447,191 @@ function runVerify() {
   const text = document.getElementById('verify-text').value.trim();
   if (!text) { showToast('내용을 붙여넣어 주세요'); return; }
   const lines = text.split('\n').map(l => l.trimEnd()).filter(l => l.trim());
-  const orderRows = [], ladderRows = [];
+  const rows = [];
   let mode = null;
   for (const line of lines) {
     const cols = line.split('\t');
     if (cols.some(c => c.trim() === '주문#'))   { mode = 'order';  continue; }
     if (cols.some(c => c.trim() === '예약번호')) { mode = 'ladder'; continue; }
     if (!mode || cols.length < 8) continue;
+    let symbol, type, price, qty;
     if (mode === 'order') {
-      // col4:주문유형 col5:매매구분 col6:종목코드 col8:주문가 col9:주문량
-      const type   = (cols[5]||'').trim();
-      const symbol = (cols[6]||'').trim().toUpperCase();
-      const price  = parseFloat((cols[8]||'').replace(/,/g,'')) || 0;
-      const qty    = parseInt((cols[9]||'').replace(/,/g,''))   || 0;
-      if (!symbol || !type || !price || !qty) continue;
-      orderRows.push({ symbol, type, price, qty });
+      // col5:매매구분 col6:종목코드 col8:주문가 col9:주문량
+      type   = (cols[5]||'').trim();
+      symbol = (cols[6]||'').trim().toUpperCase();
+      price  = parseFloat((cols[8]||'').replace(/,/g,'')) || 0;
+      qty    = parseInt((cols[9]||'').replace(/,/g,''))   || 0;
     } else {
       // col5:종목코드 col7:매매구분 col8:예약수량 col9:예약가격
-      const symbol = (cols[5]||'').trim().toUpperCase();
-      const type   = (cols[7]||'').trim();
-      const qty    = parseInt((cols[8]||'').replace(/,/g,''))   || 0;
-      const price  = parseFloat((cols[9]||'').replace(/,/g,'')) || 0;
-      if (!symbol || !type || !price || !qty) continue;
-      ladderRows.push({ symbol, type, price, qty });
+      symbol = (cols[5]||'').trim().toUpperCase();
+      type   = (cols[7]||'').trim();
+      qty    = parseInt((cols[8]||'').replace(/,/g,''))   || 0;
+      price  = parseFloat((cols[9]||'').replace(/,/g,'')) || 0;
     }
+    if (!symbol || !type || !qty) continue;
+    rows.push({ symbol, type, price, qty, src: mode });
   }
-  if (!orderRows.length && !ladderRows.length) { showToast('파싱된 주문이 없어요. 형식을 확인해주세요'); return; }
-  let html = '';
-  function sectionSummary(results) {
-    const ok = results.filter(r => r.status === 'ok').length;
-    return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:0.5px solid var(--border);margin-bottom:10px">
-      <span style="font-size:12px;color:var(--text3)">총 ${results.length}건</span>
-      <span><span style="color:#4ade80;font-weight:700">${ok}건 정상</span><span style="color:var(--text4);margin:0 4px">|</span><span style="color:#f87171;font-weight:700">${results.length-ok}건 불일치</span></span></div>`;
-  }
-  if (orderRows.length) {
-    const results = orderRows.map(o => verifyOrder(o, verifyPortId));
-    html += `<div style="font-size:13px;font-weight:700;color:var(--text1);margin-bottom:8px">📋 매수/매도 주문</div>`;
-    html += sectionSummary(results) + results.map(r => renderVerifyResult(r)).join('');
-  }
-  if (ladderRows.length) {
-    const results = ladderRows.map(o => verifyLadder(o, verifyPortId));
-    html += `<div style="font-size:13px;font-weight:700;color:var(--text1);margin:${orderRows.length?'16px':0} 0 8px">🪜 사다리 주문</div>`;
-    html += sectionSummary(results) + results.map(r => renderVerifyResult(r)).join('');
+  if (!rows.length) { showToast('파싱된 주문이 없어요. 형식을 확인해주세요'); return; }
+
+  const activePorts = state.portfolios.filter(p => !p.ended);
+  const ctxs = [];            // 포트별 검증 컨텍스트
+  const excluded = [];        // 진행 중 포트 없는 종목
+  const symbols = [...new Set(rows.map(r => r.symbol))];
+  symbols.forEach(sym => {
+    const ports = activePorts.filter(p => p.symbol === sym);
+    const symRows = rows.filter(r => r.symbol === sym);
+    if (!ports.length) { excluded.push(...symRows); return; }
+    const pctx = ports.map(p => ({ port: p, cands: buildVerifyCandidates(p), plan: null, rows: [] }));
+    symRows.forEach(r => {
+      const kind = verifyKind(r);
+      if (!kind) { excluded.push(r); return; }
+      let best = pctx[0], bestScore = -1;
+      pctx.forEach(c => {
+        const s = verifyRowScore(r, c.cands[kind]);
+        if (s > bestScore) { bestScore = s; best = c; }
+      });
+      best.rows.push(r);
+    });
+    ctxs.push(...pctx);
+  });
+
+  let nOk = 0, nWarn = 0, nErr = 0;
+  const cardsHtml = ctxs.map(c => {
+    const res = verifyMatchPort(c);
+    const cnt = { ok: 0, qty_warn: 0, err: 0 };
+    res.results.forEach(r => cnt[r.status]++);
+    const missing = res.missing;
+    let verdict, badge;
+    if (cnt.err || missing.length) { verdict = 'err'; badge = '<span class="vr-badge-err">✗ 불일치</span>'; nErr++; }
+    else if (cnt.qty_warn) { verdict = 'warn'; badge = '<span class="vr-badge-warn">⚠ 확인 필요</span>'; nWarn++; }
+    else { verdict = 'ok'; badge = '<span class="vr-badge-ok">✓ 정상</span>'; nOk++; }
+    const p = c.port;
+    let h = `<div style="margin-bottom:18px">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:0.5px solid var(--border);margin-bottom:8px">
+        <span style="font-size:14px;font-weight:700;color:var(--text1)">${p.name} (${p.symbol})</span>${badge}
+      </div>
+      <div style="font-size:12px;color:var(--text3);margin-bottom:8px">붙여넣은 ${c.rows.length}건 · 정상 ${cnt.ok} · 수량 ${cnt.qty_warn} · 불일치 ${cnt.err} · 누락 ${missing.length}</div>`;
+    if (res.block) h += `<div style="font-size:12px;color:#fbbf24;margin-bottom:8px">⚠ ${res.block}</div>`;
+    h += res.results.map(r => renderVerifyResult(r)).join('');
+    if (missing.length) {
+      h += `<div class="verify-result"><div class="vr-header"><span style="font-size:13px;font-weight:700;color:#f87171">누락 ${missing.length}건 (계산상 필요하나 붙여넣은 주문에 없음)</span></div>`
+        + missing.map(m => `<div class="vr-row"><span class="vr-key">${m.label}</span><span class="vr-val">${verifyPriceText(m.price)} × ${m.qty}주</span></div>`).join('')
+        + `</div>`;
+    }
+    return h + '</div>';
+  }).join('');
+
+  let html = `<div style="font-size:13px;font-weight:700;color:var(--text1);padding:8px 0;margin-bottom:10px">포트 ${ctxs.length}개 검증 · <span style="color:#4ade80">정상 ${nOk}</span> · <span style="color:#fbbf24">확인 ${nWarn}</span> · <span style="color:#f87171">불일치 ${nErr}</span></div>`;
+  html += cardsHtml;
+  if (excluded.length) {
+    html += `<div style="margin-top:6px"><div style="font-size:13px;font-weight:700;color:var(--text3);margin-bottom:6px">제외 (진행 중 포트 없음)</div>`
+      + excluded.map(r => `<div style="font-size:12px;color:var(--text3);padding:3px 0">${r.symbol} · ${r.type} · ${verifyPriceText(r.price)} × ${r.qty}주</div>`).join('') + `</div>`;
   }
   document.getElementById('verify-results').innerHTML = html;
 }
 
-function verifyOrder(order, portId) {
-  const p = state.portfolios.find(x => x.id === portId);
-  if (!p) return { ...order, status:'no_port', detail:'포트폴리오 없음' };
-  if (p.symbol !== order.symbol) return { ...order, portName:p.name, status:'no_port', detail:`종목 불일치 (${p.symbol} 포트)` };
-  const PRICE_TOL = 0.03;
-  const plan = buildOrderPlan(p);
-  const candidates = order.type === '매수'
-    ? [...plan.mains.map(m => ({ label: m.label, price: m.price, qty: m.qty })), ...plan.ladder.map((l, i) => ({ label: `사다리 ${i + 1}단`, price: l.price, qty: l.qty }))]
-    : plan.sells.filter(x => x.price != null).map(x => ({ label: x.label, price: x.price, qty: x.qty }));
-  if (!candidates.length) return { ...order, portName: p.name, status: 'err', matched: '해당 주문 없음', calcPrice: 0, calcQty: 0, priceDiff: '-' };
-  for (const cand of candidates) {
-    const pOk = Math.abs(order.price - cand.price) <= PRICE_TOL;
-    const qOk = order.qty === cand.qty;
-    if (pOk && qOk) return { ...order, portName:p.name, status:'ok', matched:cand.label, calcPrice:cand.price, calcQty:cand.qty };
-    if (pOk && !qOk) return { ...order, portName:p.name, status:'qty_warn', matched:cand.label, calcPrice:cand.price, calcQty:cand.qty };
-  }
-  let closest = candidates[0], minDiff = Infinity;
-  for (const cand of candidates) { const d = Math.abs(order.price - cand.price); if (d < minDiff) { minDiff = d; closest = cand; } }
-  return { ...order, portName:p.name, status:'err', matched:closest.label, calcPrice:closest.price, calcQty:closest.qty, priceDiff:minDiff.toFixed(2) };
+function verifyPriceText(price) { return price ? '$' + price.toFixed(2) : 'MOC'; }
+
+function verifyKind(row) {
+  if (row.type.includes('매수')) return 'buys';
+  if (row.type.includes('매도')) return 'sells';
+  return null;
 }
 
-function verifyLadder(order, portId) {
-  const p = state.portfolios.find(x => x.id === portId);
-  if (!p) return { ...order, status:'no_port', detail:'포트폴리오 없음' };
-  if (p.symbol !== order.symbol) return { ...order, portName:p.name, status:'no_port', detail:`종목 불일치 (${p.symbol} 포트)` };
-  const PRICE_TOL = 0.05;
-  const ladder = ladderPrices(p);
-  for (let i = 0; i < ladder.length; i++) {
-    const l = ladder[i];
-    const pOk = Math.abs(order.price - l.price) <= PRICE_TOL;
-    const qOk = order.qty === l.qty;
-    if (pOk && qOk) return { ...order, portName:p.name, status:'ok',       matched:`사다리 ${i+1}단`, calcPrice:l.price, calcQty:l.qty };
-    if (pOk && !qOk) return { ...order, portName:p.name, status:'qty_warn', matched:`사다리 ${i+1}단`, calcPrice:l.price, calcQty:l.qty };
+function buildVerifyCandidates(p) {
+  const plan = buildOrderPlan(p);
+  const buys = plan.mains.filter(m => m.qty > 0).map(m => ({ label: m.label, price: m.price, qty: m.qty, kind: 'main' }));
+  plan.ladder.forEach((l, i) => buys.push({ label: `사다리 ${i + 1}단`, price: l.price, qty: l.qty, kind: 'ladder', idx: i }));
+  const sells = plan.sells.filter(s => s.qty > 0).map(s => ({ label: s.label, price: s.price == null ? null : s.price, qty: s.qty, kind: 'sell' }));
+  return { buys, sells, block: plan.block || '' };
+}
+
+function verifyPriceOk(row, c) {
+  const tol = c.kind === 'ladder' ? 0.05 : 0.03;
+  if (c.price == null) return !row.price;
+  return row.price > 0 && Math.abs(row.price - c.price) <= tol;
+}
+
+function verifyRowScore(row, cands) {
+  let s = 0;
+  for (const c of cands) {
+    if (!verifyPriceOk(row, c)) continue;
+    if (row.qty === c.qty) return 2;
+    s = 1;
   }
-  const closest = ladder.reduce((best, l) => Math.abs(order.price - l.price) < Math.abs(order.price - best.price) ? l : best, ladder[0] || { price:0, qty:1 });
-  return { ...order, portName:p.name, status:'err', matched:'사다리 불일치', calcPrice:closest.price, calcQty:closest.qty, priceDiff: Math.abs(order.price - closest.price).toFixed(2) };
+  return s;
+}
+
+function verifyMatchPort(ctx) {
+  const used = { buys: new Set(), sells: new Set() };
+  const results = ctx.rows.map(r => ({ ...r, kindKey: verifyKind(r), status: null }));
+  // 1차: 가격+수량 정확 일치
+  results.forEach(r => {
+    const cands = ctx.cands[r.kindKey];
+    const i = cands.findIndex((c, k) => !used[r.kindKey].has(k) && verifyPriceOk(r, c) && c.qty === r.qty);
+    if (i >= 0) { used[r.kindKey].add(i); r.status = 'ok'; r.cand = cands[i]; }
+  });
+  // 2차: 가격만 일치(수량 다름)
+  results.forEach(r => {
+    if (r.status) return;
+    const cands = ctx.cands[r.kindKey];
+    const i = cands.findIndex((c, k) => !used[r.kindKey].has(k) && verifyPriceOk(r, c));
+    if (i >= 0) { used[r.kindKey].add(i); r.status = 'qty_warn'; r.cand = cands[i]; }
+  });
+  // 3차: 불일치 - 가장 근접한 후보
+  results.forEach(r => {
+    if (r.status) return;
+    r.status = 'err';
+    const cands = ctx.cands[r.kindKey].filter(c => c.price != null);
+    if (!cands.length) { r.cand = null; r.priceDiff = '-'; return; }
+    let closest = cands[0], minDiff = Infinity;
+    cands.forEach(c => { const d = Math.abs(r.price - c.price); if (d < minDiff) { minDiff = d; closest = c; } });
+    r.cand = closest; r.priceDiff = minDiff.toFixed(2);
+  });
+  // 누락: 필수 후보 중 매칭 안 된 것
+  const show = getSettings().ladderShow;
+  const missing = [];
+  ['buys', 'sells'].forEach(key => {
+    ctx.cands[key].forEach((c, k) => {
+      const required = c.kind !== 'ladder' || c.idx < show;
+      if (required && !used[key].has(k)) missing.push(c);
+    });
+  });
+  return { results, missing, block: ctx.cands.block };
 }
 
 function renderVerifyResult(r) {
-  const typeClass = r.type === '매수' ? 'badge-buy' : 'badge-sell';
+  const typeClass = r.type.includes('매수') ? 'badge-buy' : 'badge-sell';
+  const c = r.cand;
   let badge, rows;
   if (r.status === 'ok') {
     badge = `<span class="vr-badge-ok">✓ 정상</span>`;
-    rows = `<div class="vr-row"><span class="vr-key">매칭 항목</span><span class="vr-val">${r.matched}</span></div>
-            <div class="vr-row"><span class="vr-key">계산값</span><span class="vr-val">$${r.calcPrice.toFixed(2)} × ${r.calcQty}주</span></div>`;
+    rows = `<div class="vr-row"><span class="vr-key">매칭 항목</span><span class="vr-val">${c.label}</span></div>
+            <div class="vr-row"><span class="vr-key">계산값</span><span class="vr-val">${verifyPriceText(c.price)} × ${c.qty}주</span></div>`;
   } else if (r.status === 'qty_warn') {
     badge = `<span class="vr-badge-warn">⚠ 수량 불일치</span>`;
-    rows = `<div class="vr-row"><span class="vr-key">매칭 항목</span><span class="vr-val">${r.matched}</span></div>
-            <div class="vr-row"><span class="vr-key">가격</span><span class="vr-val">$${r.calcPrice.toFixed(2)} ✓</span></div>
-            <div class="vr-row"><span class="vr-key">수량 불일치</span><span class="vr-val" style="color:#fbbf24">계산 ${r.calcQty}주 / 입력 ${r.qty}주</span></div>`;
-  } else if (r.status === 'err') {
-    badge = `<span class="vr-badge-err">✗ 불일치</span>`;
-    rows = `<div class="vr-row"><span class="vr-key">가장 근접</span><span class="vr-val">${r.matched}</span></div>
-            <div class="vr-row"><span class="vr-key">계산값</span><span class="vr-val">$${r.calcPrice.toFixed(2)} × ${r.calcQty}주</span></div>
-            <div class="vr-row"><span class="vr-key">입력값</span><span class="vr-val" style="color:#f87171">$${r.price.toFixed(2)} × ${r.qty}주</span></div>
-            <div class="vr-row"><span class="vr-key">가격 차이</span><span class="vr-val" style="color:#f87171">$${r.priceDiff}</span></div>`;
+    rows = `<div class="vr-row"><span class="vr-key">매칭 항목</span><span class="vr-val">${c.label}</span></div>
+            <div class="vr-row"><span class="vr-key">가격</span><span class="vr-val">${verifyPriceText(c.price)} ✓</span></div>
+            <div class="vr-row"><span class="vr-key">수량 불일치</span><span class="vr-val" style="color:#fbbf24">계산 ${c.qty}주 / 입력 ${r.qty}주</span></div>`;
   } else {
-    badge = `<span class="vr-badge-err">✗ 포트 없음</span>`;
-    rows = `<div class="vr-row"><span class="vr-key">사유</span><span class="vr-val">${r.detail||''}</span></div>`;
+    badge = `<span class="vr-badge-err">✗ 불일치</span>`;
+    rows = c
+      ? `<div class="vr-row"><span class="vr-key">가장 근접</span><span class="vr-val">${c.label}</span></div>
+            <div class="vr-row"><span class="vr-key">계산값</span><span class="vr-val">${verifyPriceText(c.price)} × ${c.qty}주</span></div>
+            <div class="vr-row"><span class="vr-key">입력값</span><span class="vr-val" style="color:#f87171">${verifyPriceText(r.price)} × ${r.qty}주</span></div>
+            <div class="vr-row"><span class="vr-key">가격 차이</span><span class="vr-val" style="color:#f87171">$${r.priceDiff}</span></div>`
+      : `<div class="vr-row"><span class="vr-key">사유</span><span class="vr-val" style="color:#f87171">해당 주문 없음</span></div>`;
   }
   return `<div class="verify-result">
     <div class="vr-header">
       <div style="display:flex;align-items:center;gap:6px">
         <span style="font-size:15px;font-weight:700;color:var(--text1)">${r.symbol}</span>
         <span class="badge ${typeClass}">${r.type}</span>
-        ${r.portName ? `<span style="font-size:11px;color:var(--text3)">${r.portName}</span>` : ''}
+        <span style="font-size:11px;color:var(--text3)">${r.src === 'ladder' ? '예약' : '주문'}</span>
       </div>
       ${badge}
     </div>
-    <div class="vr-row"><span class="vr-key">예약 주문</span><span class="vr-val">$${r.price.toFixed(2)} × ${r.qty}주</span></div>
+    <div class="vr-row"><span class="vr-key">입력 주문</span><span class="vr-val">${verifyPriceText(r.price)} × ${r.qty}주</span></div>
     ${rows}
   </div>`;
 }
