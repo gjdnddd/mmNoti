@@ -2112,24 +2112,32 @@ function realizedProfit(p) {
   days.forEach(types => { if (types.has('매수') && types.has('매도')) warnings.add('같은 거래일 매수·매도: 순서 수동 확인'); });
   // 같은 날은 기존 배열 순서를 유지하고 경고한다. 원본 배열은 변경하지 않는다.
   list.sort((a,b) => a.day.localeCompare(b.day) || a.i-b.i);
-  // feePool: 아직 안 판 주식에 붙은 매수 수수료. 팔 때 판 비율만큼 비용으로 실현한다(평단은 수수료 제외).
-  let qty = 0, avg = 0, current = 0, reliable = true, feePool = 0;
+  // 실현손익은 선입선출(먼저 산 주식부터 판 것으로 계산). unit = 매수가 + 주당 매수 수수료.
+  // avg(이동평균, 수수료 제외)는 저장된 평단과의 대조에만 쓴다.
+  let qty = 0, avg = 0, current = 0, reliable = true;
+  const lots = [];
   list.forEach(({t}) => {
     const q = profitNumber(t.qty), price = profitNumber(t.price);
     if (!(q > 0) || !Number.isInteger(q) || !(price > 0) || !['매수','매도'].includes(t.type)) {
       warnings.add('거래 가격·수량·유형 오류'); reliable = false; return;
     }
     if (t.type === '매수') {
-      avg = (avg * qty + price * q) / (qty + q); qty += q; feePool += tradeFee(t);
+      avg = (avg * qty + price * q) / (qty + q); qty += q;
+      lots.push({qty: q, unit: price + tradeFee(t) / q});
     } else {
       if (q > qty || !(avg > 0)) {
         warnings.add('매도수량 초과 또는 매수 원가 기록 누락'); reliable = false; return;
       }
       const amount = t.amount == null ? price * q : profitNumber(t.amount);
       if (!(amount > 0)) { warnings.add('매도금액 오류'); reliable = false; }
-      const buyFeePart = feePool * q / qty; feePool -= buyFeePart;
-      if (amount > 0 && reliable) current += amount - tradeFee(t) - buyFeePart - avg * q;
-      qty -= q; if (!qty) { avg = 0; feePool = 0; }
+      let left = q, cost = 0;
+      while (left > 0) {
+        const lot = lots[0], used = Math.min(left, lot.qty);
+        cost += used * lot.unit; lot.qty -= used; left -= used;
+        if (!lot.qty) lots.shift();
+      }
+      if (amount > 0 && reliable) current += amount - tradeFee(t) - cost;
+      qty -= q; if (!qty) avg = 0;
     }
   });
   if (list.length && (profitNumber(p.hold_qty) !== qty || (qty > 0 && Math.abs(Number(p.avg_price) - avg) > 0.000001))) warnings.add('거래 기록과 현재 보유·평단 불일치');
